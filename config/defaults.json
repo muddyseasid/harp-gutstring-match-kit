@@ -1,0 +1,45 @@
+{
+  "service_name": "harp_gutstring_match",
+  "http": {
+    "host": "0.0.0.0",
+    "port": 8000
+  },
+  "intake": {
+    "num_shards": 4,
+    "min_gauge_mm": 0.45,
+    "max_gauge_mm": 3.5,
+    "min_humidity_pct": 10.0,
+    "max_humidity_pct": 98.0
+  },
+  "normalization": {
+    "zero_variance_eps": "1e-9",
+    "default_scale": "1.0",
+    "decimal_precision": 34
+  },
+  "ranking": {
+    "micro_scale": 1000000000000,
+    "top_k": 5,
+    "initial_weights": {
+      "tension": "0.42",
+      "decay": "0.28",
+      "humidity": "0.18",
+      "varnish": "0.12"
+    }
+  },
+  "optimizer": {
+    "initial_lr": "0.05",
+    "decay_rate": "0.9",
+    "decay_every": 4,
+    "max_grad_norm": "0.50"
+  },
+  "snap_risk": {
+    "high_humidity_threshold": 68.0,
+    "max_stress_index": 42.0,
+    "quarantine_z_threshold": 2.75,
+    "drift_alert_threshold": 0.35
+  },
+  "ledger": {
+    "sqlite_path": ":memory:",
+    "busy_timeout_ms": 5000
+  }
+}
