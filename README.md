@@ -28,9 +28,9 @@ The codebase is partitioned into seven isolated subpackages under `src/harp_guts
 
 - `string_pool_slice`: Candidate intake, causal timestamp cutoff, padding/discontinued mask stripping, non-finite sentinel rejection, and deterministic `(octave_band, string_sku, req_seq)` shard routing.
 - `tension_pitch_norm`: Median-centered offset-invariant standardization for working tension and harmonic decay, with zero-variance and empty-octave safe guards.
-- `octave_shard_sum`: Fixed-point integer (`10^12` micro-score units) associative score reduction, canonical tie-breaking Top-K recommendation ranking, and exact late-set retraction.
+- `octave_shard_sum`: Fixed-point integer (`10^12` micro-score units) associative score reduction, canonical tie-breaking Top-K recommendation ranking, exact late-set retraction, and rollback-safe brittle-lot eviction.
 - `timbre_rank_step`: Listwise normalized ranking-weight micro-batch gradient accumulator with norm clipping, step-decay schedule, epoch fencing, and rollback staged-buffer purge.
-- `snap_risk_gate`: High-humidity break-risk drift monitor, overflow/underflow-safe shard risk weighting, brittle-lot quarantine, and acoustic-policy epoch fencing.
+- `snap_risk_gate`: High-humidity break-risk drift monitor, overflow/underflow-safe shard risk weighting, brittle-lot quarantine, and acoustic-policy epoch fencing. Newly quarantined lots are evicted from the active board in the same commit; every response reports the board as `complete`, `truncated`, or `suspended` (suspension only when no qualified strings remain).
 - `harp_ckpt_ledger`: SQLite WAL persistence ledger (`harp_epochs`, `string_rank_receipts`, `withdrawn_sets`) with `BEGIN IMMEDIATE` optimistic epoch locks, idempotent replay/conflict detection, late withdrawal, and version rollback.
 - `string_parity_audit`: Six-mode parity auditor (`single`, `micro`, `full`, `shuffled`, `sharded`, `padded`), rollback/withdrawal fault-replay harness, and `tracemalloc` benchmark runner.
 

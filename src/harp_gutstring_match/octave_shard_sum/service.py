@@ -41,6 +41,7 @@ class OctaveShardReducer:
         self._octave_totals: dict[int, int] = {}
         self._octave_counts: dict[int, int] = {}
         self._total_score_micro: int = 0
+        self._eviction_journal: dict[int, tuple[MicroScoreEntry, ...]] = {}
 
     @property
     def active_epoch(self) -> int:
@@ -100,11 +101,11 @@ class OctaveShardReducer:
         self._octave_totals[oct_band] = self._octave_totals.get(oct_band, 0) + entry.score_micro
         self._octave_counts[oct_band] = self._octave_counts.get(oct_band, 0) + 1
 
-    def _remove_entry(self, entry: MicroScoreEntry) -> None:
+    def _remove_entry(self, entry: MicroScoreEntry) -> int:
         key = entry.canonical_key()
         current = self._entries_by_key.get(key)
         if current is None or current.batch_key != entry.batch_key:
-            return
+            return 0
         del self._entries_by_key[key]
         self._total_score_micro -= current.score_micro
         oct_band = current.octave_band
@@ -117,6 +118,7 @@ class OctaveShardReducer:
             self._octave_totals[oct_band] = (
                 self._octave_totals.get(oct_band, 0) - current.score_micro
             )
+        return current.score_micro
 
     def ingest_scored_batch(
         self,
@@ -155,22 +157,90 @@ class OctaveShardReducer:
                 total += entry.score_micro
         return total
 
+    def evict_lots(self, lot_ids: Iterable[str], epoch_id: int) -> tuple[int, int]:
+        """Evict every active entry of quarantined lots, exactly and rollback-safe.
+
+        Returns ``(evicted_count, evicted_micro_score)``. Evicted entries are
+        journaled under ``epoch_id`` so ``reset_to_epoch`` can restore them
+        exactly when the quarantine itself is rolled back.
+        """
+        if epoch_id < self._active_epoch:
+            raise ValueError(
+                f"Stale eviction epoch {epoch_id}; active epoch is {self._active_epoch}"
+            )
+        lots = frozenset(lot_ids)
+        if not lots:
+            return 0, 0
+        targets = sorted(
+            (entry for entry in self._entries_by_key.values() if entry.lot_id in lots),
+            key=lambda e: e.canonical_key(),
+        )
+        if not targets:
+            return 0, 0
+
+        evicted_micro = 0
+        for entry in targets:
+            evicted_micro += self._remove_entry(entry)
+
+        keys_by_batch: dict[str, set[tuple[int, str, int]]] = {}
+        for entry in targets:
+            keys_by_batch.setdefault(entry.batch_key, set()).add(entry.canonical_key())
+        for b_key, keys in keys_by_batch.items():
+            active_entries = self._entries_by_batch.get(b_key)
+            if active_entries is not None:
+                self._entries_by_batch[b_key] = tuple(
+                    item for item in active_entries if item.canonical_key() not in keys
+                )
+
+        journaled = self._eviction_journal.get(epoch_id, ())
+        self._eviction_journal[epoch_id] = journaled + tuple(targets)
+        return len(targets), evicted_micro
+
+    def _restore_entry(self, entry: MicroScoreEntry) -> None:
+        """Re-add a previously evicted entry and re-link it to its origin batch."""
+        key = entry.canonical_key()
+        self._add_entry(entry)
+        active_entries = self._entries_by_batch.get(entry.batch_key)
+        if active_entries is not None and all(
+            item.canonical_key() != key for item in active_entries
+        ):
+            self._entries_by_batch[entry.batch_key] = active_entries + (entry,)
+
+    def _scrub_journal_for_batch(self, batch_key: str) -> None:
+        """Drop journaled evictions of a retracted batch so they never resurrect."""
+        for ep in list(self._eviction_journal.keys()):
+            journaled = self._eviction_journal[ep]
+            kept = tuple(item for item in journaled if item.batch_key != batch_key)
+            if not kept:
+                del self._eviction_journal[ep]
+            elif len(kept) != len(journaled):
+                self._eviction_journal[ep] = kept
+
     def retract_batch(self, batch_key: str) -> int:
         """Retract a previously committed batch and return exact subtracted micro-score."""
         entries = self._entries_by_batch.pop(batch_key, None)
         self._batch_epoch.pop(batch_key, None)
+        self._scrub_journal_for_batch(batch_key)
         if not entries:
             return 0
         retracted_micro = 0
         for entry in entries:
-            self._remove_entry(entry)
-            retracted_micro += entry.score_micro
+            retracted_micro += self._remove_entry(entry)
         return retracted_micro
 
     def reset_to_epoch(self, target_epoch: int) -> int:
-        """Atomically purge all batches committed after target_epoch."""
+        """Atomically purge all batches committed after target_epoch.
+
+        Lot evictions journaled after target_epoch are undone first (restoring
+        the exact evicted micro-scores) so the reducer returns bit-identically
+        to its target-epoch state; only then are newer batches retracted.
+        """
         if target_epoch < 0:
             raise ValueError("target_epoch must be >= 0")
+        for ep in sorted(e for e in self._eviction_journal if e > target_epoch):
+            for entry in self._eviction_journal[ep]:
+                self._restore_entry(entry)
+            del self._eviction_journal[ep]
         to_remove = [
             b_key for b_key, ep in self._batch_epoch.items() if ep > target_epoch
         ]

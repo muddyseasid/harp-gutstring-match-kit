@@ -100,6 +100,18 @@ class HarpMatchPipeline:
         )
         self._auditor = StringParityAuditor(top_k=self._top_k)
 
+    def _board_status(self, active_count: int) -> str:
+        """Classify the published board as complete, truncated, or suspended.
+
+        The board is suspended only when no qualified strings remain at all;
+        a partial board is published as truncated rather than halted.
+        """
+        if active_count <= 0:
+            return "suspended"
+        if active_count < self._top_k:
+            return "truncated"
+        return "complete"
+
     def recommend_batch(
         self,
         batch_key: str,
@@ -129,6 +141,7 @@ class HarpMatchPipeline:
                     "replayed": True,
                     "epoch_id": active_epoch.epoch_id,
                     "payload_hash": sliced.payload_hash,
+                    "board_status": self._board_status(snap.active_count),
                     "ranking": snap.to_dict(),
                     "weights": self._optimizer.weights.to_dict(),
                     "quarantined_lots": list(self._risk_gate.quarantined_lots),
@@ -143,6 +156,12 @@ class HarpMatchPipeline:
             safe_records, risk_decision = self._risk_gate.evaluate_batch(
                 next_epoch, sliced.valid_records
             )
+            evicted_count = 0
+            evicted_micro = 0
+            if risk_decision.newly_quarantined_lots:
+                evicted_count, evicted_micro = self._reducer.evict_lots(
+                    risk_decision.newly_quarantined_lots, next_epoch
+                )
             features = self._normalizer.normalize_batch(safe_records, query)
             _, batch_delta = self._reducer.ingest_scored_batch(
                 batch_key=batch_key,
@@ -176,6 +195,7 @@ class HarpMatchPipeline:
                 "replayed": commit_out.replayed,
                 "epoch_id": commit_out.epoch.epoch_id,
                 "payload_hash": sliced.payload_hash,
+                "board_status": self._board_status(snap.active_count),
                 "intake": {
                     "valid_count": len(sliced.valid_records),
                     "masked_padding": sliced.masked_padding_count,
@@ -184,6 +204,11 @@ class HarpMatchPipeline:
                     "rejected_non_finite": list(sliced.rejected_non_finite),
                 },
                 "risk_decision": risk_decision.to_dict(),
+                "quarantine_eviction": {
+                    "lots": list(risk_decision.newly_quarantined_lots),
+                    "evicted_count": evicted_count,
+                    "evicted_micro_score": evicted_micro,
+                },
                 "ranking": snap.to_dict(),
                 "weights": self._optimizer.weights.to_dict(),
                 "weight_step": step_payload,
@@ -223,6 +248,10 @@ class HarpMatchPipeline:
                 restored_step_index=outcome.restored_epoch.step_index,
             )
             released_lots = self._risk_gate.reset_to_epoch(target_epoch)
+            self._ledger.update_active_epoch_totals(
+                total_micro_score=self._reducer.total_score_micro,
+                active_count=self._reducer.active_count,
+            )
             return {
                 "previous_epoch_id": outcome.previous_epoch_id,
                 "restored_epoch_id": outcome.restored_epoch.epoch_id,
@@ -232,6 +261,7 @@ class HarpMatchPipeline:
                 "released_quarantined_lots": released_lots,
                 "weights": self._optimizer.weights.to_dict(),
                 "total_score_micro": self._reducer.total_score_micro,
+                "board_status": self._board_status(self._reducer.active_count),
             }
 
     def snapshot_state(self, top_k: int | None = None) -> dict[str, Any]:
@@ -247,6 +277,7 @@ class HarpMatchPipeline:
                 "weights": self._optimizer.weights.to_dict(),
                 "staged_gradient_samples": self._optimizer.staged_summary().staged_count,
                 "quarantined_lots": list(self._risk_gate.quarantined_lots),
+                "board_status": self._board_status(snap.active_count),
                 "ranking": snap.to_dict(),
                 "receipt_count": len(receipts),
                 "withdrawn_count": len(withdrawn),

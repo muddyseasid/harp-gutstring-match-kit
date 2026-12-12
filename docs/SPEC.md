@@ -23,14 +23,16 @@ Each gut-string candidate record (`GutStringRecord`) provides:
 2. **Mask and Sentinel Isolation**: Records with `is_padding=True`, `active_flag=False`, or non-finite numeric fields (`NaN`, `inf`, `-inf`) never enter denominators, sums, Top-K rankings, or gradient accumulators.
 3. **Zero-Variance and Empty-Octave Safety**: Octaves with zero samples or identical measurements yield finite zero-deviation outputs without division-by-zero failures.
 4. **Six-Mode Ranking Parity**: Running `single`, `micro`, `full`, `shuffled`, `sharded`, and `padded` modes on the same dataset produces identical integer micro-score totals, identical Top-K SKU ordering (with canonical tie-breaking on `(octave_band, string_sku, req_seq)`), and identical post-step ranking weights.
-5. **Brittle-Lot Quarantine**: Manufacturing lots whose humidity-adjusted tension stress exceeds policy bounds or outlier z-thresholds are quarantined and excluded from active recommendations.
-6. **Transactional Persistence**:
+5. **Brittle-Lot Quarantine**: Manufacturing lots whose humidity-adjusted tension stress exceeds policy bounds or outlier z-thresholds are quarantined and excluded from active recommendations. Newly quarantined lots are also evicted from the accumulated Top-K board and excluded from ranking-weight updates in the same commit; evictions are journaled per epoch and undone exactly if the quarantine is rolled back.
+6. **Board Status Tri-State**: Every recommend/state response classifies the published board as `complete` (qualified strings fill the configured Top-K), `truncated` (fewer qualified strings than a full board; the partial board is still published), or `suspended` (no qualified strings remain at all). The board is never suspended while at least one qualified string remains.
+7. **Transactional Persistence**:
    - SQLite operates in WAL mode (`PRAGMA journal_mode=WAL`) with `BEGIN IMMEDIATE` write locks.
    - Replaying the same `(batch_key, payload_hash)` returns an idempotent receipt without re-accumulating scores or gradients.
    - Reusing an existing `batch_key` with a different `payload_hash` raises a payload conflict error.
    - Submitting a stale `expected_epoch` raises an epoch conflict error.
    - Late batch withdrawal cleanly removes the exact integer score contribution of that batch.
    - Version rollback restores weights, epoch counter, and clears downstream staged buffers and drift state.
+   - Rollback reconciliation: after rollback, the restored epoch checkpoint totals are reconciled with the authoritative reducer state (post-retraction and post-eviction-undo), so weights, rankings, and receipts agree.
 
 ## HTTP API Specification
 

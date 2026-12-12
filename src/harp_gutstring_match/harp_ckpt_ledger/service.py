@@ -213,6 +213,26 @@ class HarpCheckpointLedger:
                 cur.execute("ROLLBACK;")
                 raise
 
+    def update_active_epoch_totals(self, total_micro_score: int, active_count: int) -> None:
+        """Reconcile the active epoch checkpoint totals with authoritative reducer state.
+
+        Used after rollback (and may be used after late withdrawal) so the
+        restored checkpoint matches the exact post-retraction ranking state.
+        """
+        with self._lock:
+            cur = self._conn.cursor()
+            cur.execute("BEGIN IMMEDIATE;")
+            try:
+                cur.execute(
+                    "UPDATE harp_epochs SET total_micro_score = ?, active_count = ? "
+                    "WHERE is_active = 1;",
+                    (int(total_micro_score), int(active_count)),
+                )
+                cur.execute("COMMIT;")
+            except Exception:
+                cur.execute("ROLLBACK;")
+                raise
+
     def rollback_to_epoch(self, target_epoch_id: int) -> RollbackOutcome:
         """Atomically roll back ledger state and receipts to target_epoch_id."""
         with self._lock:
